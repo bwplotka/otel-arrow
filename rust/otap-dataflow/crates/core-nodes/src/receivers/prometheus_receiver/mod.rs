@@ -39,8 +39,8 @@ use otel_arrow_dfe_telemetry::metrics::{MetricSet, MetricSetSnapshot};
 use otel_arrow_dfe_telemetry_macros::metric_set;
 use prometheus_expfmt::arrow::{ArrowDecoder, DecodeOptions, OtapMetricRecords};
 use prometheus_expfmt::format::{
-    DEFAULT_SCRAPE_PROTOCOLS, EscapingScheme, ResolvedScrapeFormat, ScrapeProtocol, accept_header,
-    resolve_scrape_format,
+    DEFAULT_PROTO_FIRST_SCRAPE_PROTOCOLS, DEFAULT_SCRAPE_PROTOCOLS, EscapingScheme,
+    ResolvedScrapeFormat, ScrapeProtocol, accept_header, resolve_scrape_format,
 };
 use reqwest::Url;
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
@@ -252,14 +252,22 @@ fn terminal_state(
 }
 
 /// Resolves the HTTP `Accept` header value advertised during scrapes.
-pub(crate) fn build_accept_header(enable_open_metrics: bool) -> String {
-    let protocols: &[ScrapeProtocol] = if enable_open_metrics {
-        DEFAULT_SCRAPE_PROTOCOLS
-    } else {
-        &[
+pub(crate) fn build_accept_header(
+    enable_open_metrics: bool,
+    scrape_native_histograms: bool,
+) -> String {
+    let protocols: &[ScrapeProtocol] = match (scrape_native_histograms, enable_open_metrics) {
+        (true, true) => DEFAULT_PROTO_FIRST_SCRAPE_PROTOCOLS,
+        (true, false) => &[
+            ScrapeProtocol::PrometheusProto,
             ScrapeProtocol::PrometheusText1_0_0,
             ScrapeProtocol::PrometheusText0_0_4,
-        ]
+        ],
+        (false, true) => DEFAULT_SCRAPE_PROTOCOLS,
+        (false, false) => &[
+            ScrapeProtocol::PrometheusText1_0_0,
+            ScrapeProtocol::PrometheusText0_0_4,
+        ],
     };
     accept_header(protocols, EscapingScheme::AllowUtf8)
 }
@@ -556,7 +564,10 @@ impl TargetScraper {
         Ok(Self {
             client,
             job_name: config.job_name.clone(),
-            accept_header: build_accept_header(config.enable_open_metrics),
+            accept_header: build_accept_header(
+                config.enable_open_metrics,
+                config.scrape_native_histograms,
+            ),
             honor_timestamps: config.honor_timestamps,
             max_data_points_per_batch: config.max_data_points_per_batch,
             start_timestamp_ns,
@@ -1273,7 +1284,7 @@ mod tests {
         let url = format!("http://{addr}/metrics");
         let resp = client
             .get(&url)
-            .header(ACCEPT, build_accept_header(true))
+            .header(ACCEPT, build_accept_header(true, false))
             .send()
             .await
             .expect("HTTP GET succeeds");
@@ -1852,15 +1863,27 @@ mod tests {
     fn negotiates_accept_and_resolves_scrape_formats() {
         use prometheus_expfmt::format::FormatType;
 
-        let om_accept = build_accept_header(true);
+        let om_accept = build_accept_header(true, false);
         assert!(om_accept.contains("application/openmetrics-text;version=1.0.0"));
         assert!(om_accept.contains("text/plain;version=1.0.0"));
         assert!(om_accept.contains("*/*;q="));
 
-        let text_accept = build_accept_header(false);
+        let text_accept = build_accept_header(false, false);
         assert!(!text_accept.contains("application/openmetrics-text"));
         assert!(text_accept.contains("text/plain;version=1.0.0"));
         assert!(text_accept.contains("text/plain;version=0.0.4"));
+
+        let proto_accept = build_accept_header(true, true);
+        assert!(proto_accept.starts_with(
+            "application/vnd.google.protobuf;proto=io.prometheus.client.MetricFamily;encoding=delimited"
+        ));
+        assert!(proto_accept.contains("application/openmetrics-text;version=1.0.0"));
+
+        let proto_no_om = build_accept_header(false, true);
+        assert!(proto_no_om.starts_with(
+            "application/vnd.google.protobuf;proto=io.prometheus.client.MetricFamily;encoding=delimited"
+        ));
+        assert!(!proto_no_om.contains("application/openmetrics-text"));
 
         for (header, expected_type) in [
             ("text/plain; version=0.0.4", FormatType::TextPlain),

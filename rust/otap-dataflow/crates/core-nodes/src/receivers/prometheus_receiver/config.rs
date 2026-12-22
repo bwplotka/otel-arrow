@@ -61,6 +61,10 @@ pub struct Config {
     #[serde(default = "default_true")]
     pub enable_open_metrics: bool,
 
+    /// Whether to advertise Prometheus protobuf first in the HTTP `Accept` header (for native histograms).
+    #[serde(default)]
+    pub scrape_native_histograms: bool,
+
     /// Maximum number of data points per emitted OTAP batch (`0` means unchunked).
     #[serde(default)]
     pub max_data_points_per_batch: usize,
@@ -84,6 +88,7 @@ impl Default for Config {
             metrics_path: default_metrics_path(),
             honor_timestamps: true,
             enable_open_metrics: true,
+            scrape_native_histograms: false,
             max_data_points_per_batch: 0,
             targets: Vec::new(),
             dns_sd_targets: Vec::new(),
